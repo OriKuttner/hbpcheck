@@ -1,0 +1,519 @@
+// hbpcheck.of - Standalone HBP (Helicon Books Package) validator in pure OmniFlux
+
+include "stdlib/xml.of"
+include "stdlib/zip.of"
+
+is_verbose = false
+
+define task print_usage() {
+    print("Usage: omniflux hbpcheck.of [-v] <path-to-file.hbp>")
+}
+
+current_hbp_path = ""
+error_count = 0
+warning_count = 0
+
+define task epub_error(code, inner_file, line_num, reason) {
+    error_count = error_count + 1
+    loc = current_hbp_path
+    if inner_file != "" {
+        loc = loc + "/" + inner_file
+    }
+    if line_num > 0 {
+        loc = loc + "(" + line_num + ",1)"
+    }
+    print("ERROR(" + code + "): " + loc + ": " + reason)
+    return false
+}
+
+define task epub_warning(code, inner_file, line_num, reason) {
+    warning_count = warning_count + 1
+    loc = current_hbp_path
+    if inner_file != "" {
+        loc = loc + "/" + inner_file
+    }
+    if line_num > 0 {
+        loc = loc + "(" + line_num + ",1)"
+    }
+    print("WARNING(" + code + "): " + loc + ": " + reason)
+}
+
+define task fail_check(name, reason) {
+    return epub_error("HBP-001", "", 0, name + ": " + reason)
+}
+
+define task pass_check(name, detail) {
+    if is_verbose {
+        if detail != "" {
+            print("[PASS] " + name + " (" + detail + ")")
+        } else {
+            print("[PASS] " + name)
+        }
+    }
+    return true
+}
+
+define task diagnose_xml_error(xml_str) {
+    if xml_str == null || safe_trim(xml_str) == "" {
+        return { line: 1, message: "Empty XML document" }
+    }
+    stack = []
+    stack_lines = []
+    line = 1
+    i = 0
+    n = xml_str.length
+    while i < n {
+        ch = xml_str[i]
+        if ch == "\n" {
+            line = line + 1
+            i = i + 1
+            continue
+        }
+        if ch == "<" {
+            if xml_str.slice(i, i + 4) == "<!--" {
+                end_c = xml_str.indexOf("-->", i + 4)
+                if end_c < 0 {
+                    return { line: line, message: "Unclosed XML comment" }
+                }
+                seg = xml_str.slice(i, end_c + 3)
+                for (c of seg) {
+                    if c == "\n" {
+                        line = line + 1
+                    }
+                }
+                i = end_c + 3
+                continue
+            }
+            if xml_str.slice(i, i + 2) == "<?" || xml_str.slice(i, i + 2) == "<!" {
+                end_p = xml_str.indexOf(">", i + 2)
+                if end_p < 0 {
+                    return { line: line, message: "Unclosed XML declaration or directive" }
+                }
+                seg = xml_str.slice(i, end_p + 1)
+                for (c of seg) {
+                    if c == "\n" {
+                        line = line + 1
+                    }
+                }
+                i = end_p + 1
+                continue
+            }
+            tag_line = line
+            j = i + 1
+            in_quote = ""
+            found_end = false
+            while j < n {
+                cj = xml_str[j]
+                if cj == "\n" {
+                    line = line + 1
+                }
+                if in_quote != "" {
+                    if cj == in_quote {
+                        in_quote = ""
+                    }
+                } else {
+                    if cj == "\"" || cj == "'" {
+                        in_quote = cj
+                    } else if cj == ">" {
+                        found_end = true
+                        break
+                    }
+                }
+                j = j + 1
+            }
+            if !found_end {
+                if in_quote != "" {
+                    return { line: tag_line, message: "Unclosed attribute quote in tag" }
+                }
+                return { line: tag_line, message: "Unclosed '<' tag" }
+            }
+            raw_tag = safe_trim(xml_str.slice(i + 1, j))
+            if raw_tag == "" {
+                return { line: tag_line, message: "Empty '<>' tag" }
+            }
+            if raw_tag.startsWith("/") {
+                close_name = safe_trim(raw_tag.slice(1))
+                if stack.length == 0 {
+                    return { line: tag_line, message: "Unexpected closing tag </" + close_name + ">" }
+                }
+                expected = stack.pop()
+                stack_lines.pop()
+                if expected != close_name {
+                    return { line: tag_line, message: "Mismatched closing tag </" + close_name + ">, expected </" + expected + ">" }
+                }
+            } else if !raw_tag.endsWith("/") {
+                parts = raw_tag.split(" ")
+                open_name = parts[0]
+                tab_idx = open_name.indexOf("\t")
+                if tab_idx >= 0 {
+                    open_name = open_name.slice(0, tab_idx)
+                }
+                nl_idx = open_name.indexOf("\n")
+                if nl_idx >= 0 {
+                    open_name = open_name.slice(0, nl_idx)
+                }
+                stack.push(open_name)
+                stack_lines.push(tag_line)
+            }
+            i = j + 1
+            continue
+        }
+        i = i + 1
+    }
+    if stack.length > 0 {
+        unclosed = stack[stack.length - 1]
+        unclosed_line = stack_lines[stack_lines.length - 1]
+        return { line: unclosed_line, message: "Unclosed tag <" + unclosed + ">" }
+    }
+    return { line: 1, message: "Malformed XML syntax" }
+}
+
+define task safe_trim(s) {
+    if s == null {
+        return ""
+    }
+    return ("" + s).trim()
+}
+
+define task safe_lower(s) {
+    if s == null {
+        return ""
+    }
+    return ("" + s).toLowerCase()
+}
+
+define task dir_name(p) {
+    idx = p.lastIndexOf("/")
+    if idx < 0 {
+        return ""
+    }
+    return p.slice(0, idx)
+}
+
+define task join_path(a, b) {
+    return a + "/" + b
+}
+
+define task contains(arr, val) {
+    return arr.includes(val)
+}
+
+define task ends_with(s, suffix) {
+    return s.endsWith(suffix)
+}
+
+define task append(arr, val) {
+    arr.push(val)
+}
+
+define task normalize_zip_path(base_dir, rel_path) {
+    // Resolve relative paths inside the ZIP archive
+    clean_rel = rel_path
+    while clean_rel.startsWith("/") {
+        clean_rel = clean_rel.slice(1)
+    }
+    if base_dir == "" || base_dir == "." {
+        return clean_rel
+    }
+    return join_path(base_dir, clean_rel)
+}
+
+define task main() {
+    hbp_path = ""
+    for (arg of args) {
+        if arg == "-v" {
+            is_verbose = true
+        } else if hbp_path == "" {
+            hbp_path = arg
+        }
+    }
+
+    if hbp_path == "" {
+        print_usage()
+        exit(1)
+    }
+
+    current_hbp_path = hbp_path
+
+    if !file_exists(hbp_path) {
+        print("Error: File not found: " + hbp_path)
+        exit(1)
+    }
+
+    print("Validating " + hbp_path + "...")
+    if is_verbose {
+        print("----------------------------------------")
+    }
+
+    all_passed = true
+
+    // 1. Valid ZIP archive
+    zip = open_zip(hbp_path)
+    if zip == null {
+        fail_check("1. Valid ZIP archive", "Could not open file as a valid ZIP archive")
+        exit(1)
+    }
+    pass_check("1. Valid ZIP archive", "")
+
+    // 2. mimetype file exists in the root of the archive
+    if !zip_has_entry(zip, "mimetype") {
+        all_passed = epub_error("PKG-006", "mimetype", 0, "Missing 'mimetype' in archive root")
+    } else {
+        mimetype_val = safe_trim(zip_read_text(zip, "mimetype"))
+        if mimetype_val != "application/hbp+zip" {
+            all_passed = epub_error("PKG-006", "mimetype", 0, "Mimetype file should contain 'application/hbp+zip', got '" + mimetype_val + "'")
+        } else {
+            pass_check("2. mimetype file", mimetype_val)
+        }
+    }
+
+    // 3. META-INF/container.xml exists, is valid XML, and specifies a valid rootfile full-path
+    opf_path = ""
+    if !zip_has_entry(zip, "META-INF/container.xml") {
+        all_passed = fail_check("3. META-INF/container.xml", "Missing 'META-INF/container.xml'")
+    } else {
+        container_xml_str = zip_read_text(zip, "META-INF/container.xml")
+        container_doc = xml_parse(container_xml_str)
+        if container_doc == null {
+            diag = diagnose_xml_error(container_xml_str)
+            all_passed = epub_error("RSC-005", "META-INF/container.xml", diag.line, diag.message)
+        } else {
+            rootfiles = xml_find(container_doc, "rootfile")
+            if rootfiles.length == 0 {
+                all_passed = fail_check("3. META-INF/container.xml", "No <rootfile> element found")
+            } else {
+                opf_path = safe_trim(xml_attr(rootfiles[0], "full-path"))
+                if opf_path == "" {
+                    all_passed = fail_check("3. META-INF/container.xml", "<rootfile> missing 'full-path' attribute")
+                } else {
+                    pass_check("3. META-INF/container.xml", "OPF path: " + opf_path)
+                }
+            }
+        }
+    }
+
+    // 4. The OPF file exists in the ZIP and is valid XML
+    opf_doc = null
+    opf_dir = ""
+    if opf_path == "" {
+        all_passed = fail_check("4. OPF file", "Skipped because OPF path was not resolved")
+    } else if !zip_has_entry(zip, opf_path) {
+        all_passed = fail_check("4. OPF file", "OPF file not found in ZIP: " + opf_path)
+    } else {
+        opf_dir = dir_name(opf_path)
+        opf_xml_str = zip_read_text(zip, opf_path)
+        opf_doc = xml_parse(opf_xml_str)
+        if opf_doc == null {
+            diag = diagnose_xml_error(opf_xml_str)
+            all_passed = epub_error("RSC-005", opf_path, diag.line, diag.message)
+        } else {
+            pass_check("4. OPF file", opf_path)
+        }
+    }
+
+    // 5. OPF metadata checks: dc:format ('audio' or 'pdf'), dc:title (non-empty), dc:identifier (non-empty)
+    if opf_doc == null {
+        all_passed = fail_check("5. OPF metadata", "Skipped because OPF XML is not available")
+    } else {
+        metadata_ok = true
+
+        format_val = safe_lower(safe_trim(xml_text(xml_find_one(opf_doc, "dc:format"))))
+        if format_val != "audio" && format_val != "pdf" {
+            metadata_ok = false
+            all_passed = fail_check("5. OPF metadata (dc:format)", "Expected 'audio' or 'pdf', got '" + format_val + "'")
+        }
+
+        title_val = safe_trim(xml_text(xml_find_one(opf_doc, "dc:title")))
+        if title_val == "" {
+            metadata_ok = false
+            all_passed = fail_check("5. OPF metadata (dc:title)", "Missing or empty dc:title")
+        }
+
+        id_val = safe_trim(xml_text(xml_find_one(opf_doc, "dc:identifier")))
+        if id_val == "" {
+            metadata_ok = false
+            all_passed = fail_check("5. OPF metadata (dc:identifier)", "Missing or empty dc:identifier")
+        }
+
+        creator_val = safe_trim(xml_text(xml_find_one(opf_doc, "dc:creator")))
+        if creator_val == "" {
+            metadata_ok = false
+            all_passed = fail_check("5. OPF metadata (dc:creator)", "Missing or empty dc:creator")
+        }
+
+        desc_val = safe_trim(xml_text(xml_find_one(opf_doc, "dc:description")))
+        if desc_val == "" {
+            metadata_ok = false
+            all_passed = fail_check("5. OPF metadata (dc:description)", "Missing or empty dc:description")
+        }
+
+        lang_val = safe_trim(xml_text(xml_find_one(opf_doc, "dc:language")))
+        if lang_val == "" {
+            epub_warning("OPF-001", opf_path, 0, "Missing or empty dc:language")
+        }
+
+        if metadata_ok {
+            pass_check("5. OPF metadata", "format=" + format_val + ", title='" + title_val + "', creator='" + creator_val + "'")
+        }
+    }
+
+    // 6. Every <item> in <manifest> has id and href, and referenced file exists in ZIP and is non-empty (> 0 bytes)
+    manifest_ids = []
+    manifest_hrefs = []
+    manifest_href_by_id = {}
+    if opf_doc == null {
+        all_passed = fail_check("6. Manifest items", "Skipped because OPF XML is not available")
+    } else {
+        items = xml_find(opf_doc, "item")
+        manifest_ok = true
+        if items.length == 0 {
+            manifest_ok = false
+            all_passed = fail_check("6. Manifest items", "No <item> elements found in <manifest>")
+        } else {
+            for (item of items) {
+                item_id = safe_trim(xml_attr(item, "id"))
+                item_href = safe_trim(xml_attr(item, "href"))
+                item_media = safe_trim(xml_attr(item, "media-type"))
+
+                if item_id == "" || item_href == "" {
+                    manifest_ok = false
+                    all_passed = fail_check("6. Manifest items", "Item missing 'id' or 'href'")
+                } else {
+                    if item_media == "" {
+                        epub_warning("OPF-002", opf_path, 0, "Manifest item '" + item_id + "' missing 'media-type' attribute")
+                    }
+                    append(manifest_ids, item_id)
+                    full_href = normalize_zip_path(opf_dir, item_href)
+                    append(manifest_hrefs, full_href)
+                    manifest_href_by_id[item_id] = full_href
+
+                    if !zip_has_entry(zip, full_href) {
+                        manifest_ok = false
+                        all_passed = fail_check("6. Manifest items", "Missing file in ZIP: " + full_href + " (id=" + item_id + ")")
+                    } else if zip_entry_size(zip, full_href) <= 0 {
+                        manifest_ok = false
+                        all_passed = fail_check("6. Manifest items", "Empty file (0 bytes): " + full_href + " (id=" + item_id + ")")
+                    }
+                }
+            }
+        }
+        if manifest_ok {
+            pass_check("6. Manifest items", items.length + " items verified")
+        }
+    }
+
+    // 7. Every <itemref> in <spine> has an idref that exists in <manifest>
+    spine_hrefs = []
+    if opf_doc == null {
+        all_passed = fail_check("7. Spine itemrefs", "Skipped because OPF XML is not available")
+    } else {
+        itemrefs = xml_find(opf_doc, "itemref")
+        spine_ok = true
+        for (itemref of itemrefs) {
+            idref = safe_trim(xml_attr(itemref, "idref"))
+            if idref == "" || !contains(manifest_ids, idref) {
+                spine_ok = false
+                all_passed = fail_check("7. Spine itemrefs", "Invalid or missing idref '" + idref + "' in <manifest>")
+            } else {
+                append(spine_hrefs, manifest_href_by_id[idref])
+            }
+        }
+        if spine_ok {
+            pass_check("7. Spine itemrefs", itemrefs.length + " itemrefs verified")
+        }
+    }
+
+    // 7b. Format-specific content file validation (audio / pdf)
+    if opf_doc != null {
+        if format_val == "audio" {
+            for (chref of spine_hrefs) {
+                clow = safe_lower(chref)
+                if ends_with(clow, ".opus") {
+                    epub_warning("MED-002", chref, 0, "Opus audio file '" + chref + "' may have limited player compatibility")
+                } else if !ends_with(clow, ".mp3") && !ends_with(clow, ".m4a") && !ends_with(clow, ".m4b") && !ends_with(clow, ".m4") {
+                    all_passed = epub_error("MED-001", chref, 0, "Invalid audio content file '" + chref + "': expected mp3, m4, or opus")
+                }
+            }
+        } else if format_val == "pdf" {
+            pdf_count = 0
+            for (chref of spine_hrefs) {
+                if ends_with(safe_lower(chref), ".pdf") {
+                    pdf_count = pdf_count + 1
+                }
+            }
+            if pdf_count == 0 {
+                all_passed = epub_error("MED-003", opf_path, 0, "PDF format requires at least one .pdf content file")
+            }
+            if spine_hrefs.length > 1 {
+                epub_warning("MED-004", opf_path, 0, "PDF format has " + spine_hrefs.length + " content files; expected 1")
+            }
+        }
+    }
+
+    // 8. toc.xhtml is optional, but if it exists (in <manifest> or in the OPF directory), it must be valid XML/XHTML
+    toc_path = ""
+    for (href of manifest_hrefs) {
+        if ends_with(safe_lower(href), "/toc.xhtml") || safe_lower(href) == "toc.xhtml" {
+            toc_path = href
+            break
+        }
+    }
+    if toc_path == "" && opf_path != "" {
+        candidate_toc = normalize_zip_path(opf_dir, "toc.xhtml")
+        if zip_has_entry(zip, candidate_toc) {
+            toc_path = candidate_toc
+        }
+    }
+
+    if toc_path == "" {
+        if format_val != "pdf" {
+            epub_warning("RSC-017", "", 0, "Optional navigation document toc.xhtml not found")
+        }
+        pass_check("8. Optional toc.xhtml", "Not present (optional)")
+    } else {
+        toc_str = zip_read_text(zip, toc_path)
+        toc_doc = xml_parse(toc_str)
+        if toc_doc == null {
+            diag = diagnose_xml_error(toc_str)
+            all_passed = epub_error("RSC-005", toc_path, diag.line, diag.message)
+        } else {
+            navs = xml_find(toc_doc, "nav")
+            toc_nav = null
+            for (nav_el of navs) {
+                epub_type = safe_lower(safe_trim(xml_attr(nav_el, "epub:type")))
+                if epub_type == "toc" || epub_type.includes("toc") {
+                    toc_nav = nav_el
+                    break
+                }
+            }
+            if toc_nav == null {
+                all_passed = epub_error("RSC-005", toc_path, 0, "Navigation document missing <nav epub:type=\"toc\">")
+            } else {
+                ols = xml_find(toc_nav, "ol")
+                links = xml_find(toc_nav, "a")
+                if ols.length == 0 || links.length == 0 {
+                    all_passed = epub_error("RSC-005", toc_path, 0, "Navigation <nav epub:type=\"toc\"> must contain an <ol> with at least one <a> link")
+                } else {
+                    pass_check("8. Optional toc.xhtml", "Valid EPUB nav (" + toc_path + ", " + links.length + " links)")
+                }
+            }
+        }
+    }
+
+    if is_verbose {
+        print("----------------------------------------")
+        if all_passed {
+            print("RESULT: VALID HBP ARCHIVE")
+        } else {
+            print("RESULT: INVALID HBP ARCHIVE")
+        }
+    }
+    print("Check finished with " + error_count + " errors and " + warning_count + " warnings")
+    if all_passed {
+        exit(0)
+    } else {
+        exit(1)
+    }
+}
+
+main()

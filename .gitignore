@@ -1,0 +1,6 @@
+.vide/
+*.hbp
+hbpcheck
+.notes
+.omniflux_cache
+xmlerrors
