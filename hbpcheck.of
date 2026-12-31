@@ -430,8 +430,8 @@ define task main() {
                 clow = safe_lower(chref)
                 if ends_with(clow, ".opus") {
                     epub_warning("MED-002", chref, 0, "Opus audio file '" + chref + "' may have limited player compatibility")
-                } else if !ends_with(clow, ".mp3") && !ends_with(clow, ".m4a") && !ends_with(clow, ".m4b") && !ends_with(clow, ".m4") {
-                    all_passed = epub_error("MED-001", chref, 0, "Invalid audio content file '" + chref + "': expected mp3, m4, or opus")
+                } else if !ends_with(clow, ".mp3") && !ends_with(clow, ".mp4") && !ends_with(clow, ".m4a") && !ends_with(clow, ".m4b") && !ends_with(clow, ".m4") {
+                    all_passed = epub_error("MED-001", chref, 0, "Invalid audio content file '" + chref + "': expected mp3, mp4, m4, or opus")
                 }
             }
         } else if format_val == "pdf" {

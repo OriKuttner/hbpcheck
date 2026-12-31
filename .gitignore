@@ -3,4 +3,5 @@
 hbpcheck
 .notes
 .omniflux_cache
-xmlerrors
+xmlerrors/
+test/
