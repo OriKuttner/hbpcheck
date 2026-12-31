@@ -57,19 +57,20 @@ sudo make install
 
 ---
 
-## Installation & Compilation
+## Installation & Running
 
-You can run `hbpcheck` directly using the OmniFlux interpreter or compile it to a standalone native binary:
+You can run `hbpcheck` directly with OmniFlux or build a standalone native binary using `--compile-only`:
 
 ### Run directly with OmniFlux:
 ```bash
-omniflux hbpcheck.of my_audiobook.hbp
+omniflux hbpcheck.of -- my_audiobook.hbp
 ```
 
-### Compile to a native binary:
+### Compile to a standalone binary:
 ```bash
-ofc hbpcheck.of -o hbpcheck
+omniflux hbpcheck.of --compile-only
 ```
+This produces the standalone executable `./hbpcheck`.
 
 ---
 
